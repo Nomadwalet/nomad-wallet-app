@@ -1,0 +1,213 @@
+{
+  "entities": {
+    "UserScan": {
+      "title": "UserScan",
+      "description": "Verified receipt, street-food check-in, or voice-logged travel expense with Anti-Fraud SHA-256 and GPS metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the scan owner."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["receipt", "streetfood", "voice"],
+          "maxLength": 20
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dishOrNote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "localAmountLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "amountRub": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["transport", "stay", "food", "transitAndSights", "reserve"],
+          "maxLength": 32
+        },
+        "items": {
+          "type": "array"
+        },
+        "milesFromAmount": {
+          "type": "number"
+        },
+        "scoutBonus": {
+          "type": "number"
+        },
+        "totalMiles": {
+          "type": "number"
+        },
+        "locationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "imageHash": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "SHA-256 hex digest of receipt/food photo for Anti-Fraud deduplication, or empty string for manual/voice entries."
+        },
+        "antiFraudStatus": {
+          "type": "string",
+          "enum": ["verified", "gps_mismatch", "no_gps"],
+          "maxLength": 24
+        },
+        "gpsDistanceKm": {
+          "type": "number",
+          "description": "Distance in km between user GPS and destination city hub (-1 when unavailable)."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "mode",
+        "venue",
+        "dishOrNote",
+        "city",
+        "localAmountLabel",
+        "amountRub",
+        "category",
+        "items",
+        "milesFromAmount",
+        "scoutBonus",
+        "totalMiles",
+        "locationLabel",
+        "imageHash",
+        "antiFraudStatus",
+        "gpsDistanceKm",
+        "createdAtLabel",
+        "createdAt"
+      ]
+    },
+    "ScanHashLock": {
+      "title": "ScanHashLock",
+      "description": "Immutable SHA-256 anti-fraud registry preventing duplicate receipt/dish photo submissions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scanId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "antiFraudStatus": {
+          "type": "string",
+          "enum": ["verified", "gps_mismatch", "no_gps"],
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "scanId", "antiFraudStatus", "createdAt"]
+    },
+    "CommunitySpot": {
+      "title": "CommunitySpot",
+      "description": "Crowdsourced verified street-food or receipt price discovery shared across travelers without PII.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "dishOrNote": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "localAmountLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "amountRub": {
+          "type": "number"
+        },
+        "locationLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "scoutMiles": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorId",
+        "venue",
+        "dishOrNote",
+        "city",
+        "localAmountLabel",
+        "amountRub",
+        "locationLabel",
+        "scoutMiles",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/UserScan" },
+      "description": "Private owner-scoped travel expense scans and voice logs synced across devices."
+    },
+    "/scan_hashes/{hashId}": {
+      "schema": { "$ref": "#/entities/ScanHashLock" },
+      "description": "Immutable SHA-256 anti-fraud hash locks preventing duplicate photo mile farming."
+    },
+    "/community_spots/{spotId}": {
+      "schema": { "$ref": "#/entities/CommunitySpot" },
+      "description": "Publicly readable (authenticated) verified street-food price feed containing no PII."
+    }
+  }
+}

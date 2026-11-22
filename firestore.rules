@@ -1,0 +1,193 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSha256Hex(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidScan(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'mode',
+          'venue',
+          'dishOrNote',
+          'city',
+          'localAmountLabel',
+          'amountRub',
+          'category',
+          'items',
+          'milesFromAmount',
+          'scoutBonus',
+          'totalMiles',
+          'locationLabel',
+          'imageHash',
+          'antiFraudStatus',
+          'gpsDistanceKm',
+          'createdAtLabel',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'mode',
+          'venue',
+          'dishOrNote',
+          'city',
+          'localAmountLabel',
+          'amountRub',
+          'category',
+          'items',
+          'milesFromAmount',
+          'scoutBonus',
+          'totalMiles',
+          'locationLabel',
+          'imageHash',
+          'antiFraudStatus',
+          'gpsDistanceKm',
+          'createdAtLabel',
+          'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.mode in ['receipt', 'streetfood', 'voice'] &&
+        data.venue is string && data.venue.size() >= 1 && data.venue.size() <= 120 &&
+        data.dishOrNote is string && data.dishOrNote.size() >= 1 && data.dishOrNote.size() <= 240 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.localAmountLabel is string && data.localAmountLabel.size() >= 1 && data.localAmountLabel.size() <= 40 &&
+        data.amountRub is number && data.amountRub >= 0 && data.amountRub <= 10000000 &&
+        data.category in ['transport', 'stay', 'food', 'transitAndSights', 'reserve'] &&
+        data.items is list && data.items.size() <= 8 &&
+        (data.items.size() == 0 || (data.items[0] is map && data.items[0].keys().hasOnly(['name', 'price']))) &&
+        data.milesFromAmount is number && data.milesFromAmount >= 0 && data.milesFromAmount <= 500000 &&
+        data.scoutBonus is number && data.scoutBonus >= 0 && data.scoutBonus <= 1000 &&
+        data.totalMiles is number && data.totalMiles >= 0 && data.totalMiles <= 501000 &&
+        data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 140 &&
+        data.imageHash is string && (data.imageHash.size() == 0 || isValidSha256Hex(data.imageHash)) &&
+        data.antiFraudStatus in ['verified', 'gps_mismatch', 'no_gps'] &&
+        data.gpsDistanceKm is number && data.gpsDistanceKm >= -1 && data.gpsDistanceKm <= 25000 &&
+        data.createdAtLabel is string && data.createdAtLabel.size() >= 1 && data.createdAtLabel.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidScanHashLock(data) {
+      return data.keys().hasAll(['ownerId', 'scanId', 'antiFraudStatus', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'scanId', 'antiFraudStatus', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.scanId) &&
+        data.antiFraudStatus in ['verified', 'gps_mismatch', 'no_gps'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCommunitySpot(data) {
+      return data.keys().hasAll([
+          'authorId',
+          'venue',
+          'dishOrNote',
+          'city',
+          'localAmountLabel',
+          'amountRub',
+          'locationLabel',
+          'scoutMiles',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'authorId',
+          'venue',
+          'dishOrNote',
+          'city',
+          'localAmountLabel',
+          'amountRub',
+          'locationLabel',
+          'scoutMiles',
+          'createdAt'
+        ]) &&
+        isValidId(data.authorId) &&
+        data.authorId == request.auth.uid &&
+        data.venue is string && data.venue.size() >= 1 && data.venue.size() <= 120 &&
+        data.dishOrNote is string && data.dishOrNote.size() >= 1 && data.dishOrNote.size() <= 240 &&
+        data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+        data.localAmountLabel is string && data.localAmountLabel.size() >= 1 && data.localAmountLabel.size() <= 40 &&
+        data.amountRub is number && data.amountRub >= 0 && data.amountRub <= 10000000 &&
+        data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 140 &&
+        data.scoutMiles is number && data.scoutMiles >= 0 && data.scoutMiles <= 5000 &&
+        data.createdAt is timestamp;
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list, create, update, delete: if false;
+    }
+
+    match /scans/{scanId} {
+      allow get: if isSignedIn() && isValidId(scanId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(scanId) &&
+        isValidScan(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(scanId) &&
+        isValidScan(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().imageHash == existing().imageHash &&
+        incoming().antiFraudStatus == existing().antiFraudStatus &&
+        incoming().gpsDistanceKm == existing().gpsDistanceKm &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['venue', 'dishOrNote', 'amountRub', 'category']);
+      allow delete: if isVerifiedUser() && isValidId(scanId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /scan_hashes/{hashId} {
+      allow get: if isSignedIn() && isValidSha256Hex(hashId);
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidSha256Hex(hashId) &&
+        isValidScanHashLock(incoming()) &&
+        !exists(/databases/$(database)/documents/scan_hashes/$(hashId)) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /community_spots/{spotId} {
+      allow get: if isSignedIn() && isValidId(spotId);
+      allow list: if isSignedIn() && existing().amountRub >= 0;
+      allow create: if isVerifiedUser() &&
+        isValidId(spotId) &&
+        isValidCommunitySpot(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(spotId) &&
+        isValidCommunitySpot(incoming()) &&
+        existing().authorId == request.auth.uid &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['venue', 'dishOrNote', 'amountRub']);
+      allow delete: if isVerifiedUser() && isValidId(spotId) && existing().authorId == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Nomad Wallet — Блокнот путешественника",
+  "description": "Автономный budget-first планировщик путешествий: распределение бюджета на транспорт, проживание, маршруты и уличную еду с Vision AI сканером чеков.",
+  "requestFramePermissions": ["camera", "geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
