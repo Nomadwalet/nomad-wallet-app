@@ -5,7 +5,6 @@ import {
   ArrowLeftRight,
   Calculator,
   Calendar,
-  Camera,
   Car,
   Check,
   ChevronDown,
@@ -33,9 +32,11 @@ import {
 } from "lucide-react";
 import { CORRIDOR_PRESETS } from "../data/presets";
 import {
-  STAY_TYPE_OPTIONS,
+  STANDARD_LODGING_OPTIONS,
   YACHT_FLEET,
   buildTransportOptions,
+  calculateYachtCharterCostRub,
+  estimateStandardLodgingRub,
 } from "../data/catalog";
 import {
   AppLang,
@@ -43,6 +44,7 @@ import {
   CurrencyCode,
   EnvelopeCategory,
   ScannedEntry,
+  StandardStayType,
   StayType,
   TransportMode,
   TransportOption,
@@ -102,7 +104,6 @@ interface BudgetWorkspaceProps {
   }) => void;
   onOpenTimeline: () => void;
   onOpenExplore: () => void;
-  onOpenScanner: (mode: "receipt" | "streetfood") => void;
   recentScans: ScannedEntry[];
 }
 
@@ -127,7 +128,6 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
   onAddManualExpense,
   onOpenTimeline,
   onOpenExplore,
-  onOpenScanner,
   recentScans,
 }) => {
   const isRu = lang === "RU";
@@ -159,6 +159,12 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
 
   // Slide-down Stay & Yacht Booking Drawer state
   const [isStayExpanded, setIsStayExpanded] = useState(false);
+  const [stayFlowTab, setStayFlowTab] = useState<"lodging" | "yacht">("lodging");
+  const [isEditYachtOpen, setIsEditYachtOpen] = useState(Boolean(plan.yachtReservation));
+  const [yachtBookingMode, setYachtBookingMode] = useState<"alongside_hotel" | "replace_hotel">(
+    plan.yachtReservation?.bookingMode ||
+      (plan.stayType === "yacht" ? "replace_hotel" : "alongside_hotel")
+  );
   const [yachtRegionFilter, setYachtRegionFilter] = useState<string>("ALL");
   const [selectedYachtHours, setSelectedYachtHours] = useState<Record<string, number>>({});
   const [yachtCharterDate, setYachtCharterDate] = useState<string>(
@@ -200,7 +206,7 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
     setNights(plan.nights);
     setChildAges(nextChildAges);
     setAdults(Math.max(1, plan.travelers - nextChildAges.length));
-    setStayType(plan.stayType || "boutique");
+    setStayType(plan.lodgingType || (plan.stayType && plan.stayType !== "yacht" ? plan.stayType : "boutique"));
     setStayStars(plan.stayStars || 4);
     setTransportModePref(plan.transportMode || "flight");
     setBudgetRub(plan.budgetRub);
@@ -208,6 +214,10 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
     setPriorityFocus(plan.priorityFocus);
     setSegment(
       plan.budgetRub >= 1_000_000 || plan.style === "vip_black" ? "vip_black" : "standard"
+    );
+    setYachtBookingMode(
+      plan.yachtReservation?.bookingMode ||
+        (plan.stayType === "yacht" ? "replace_hotel" : "alongside_hotel")
     );
   }, [plan]);
 
@@ -243,6 +253,11 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
       Math.max(1500, Math.round(plan.envelopes.transport * 0.045))
     : 0;
   const yachtCostRub = plan.yachtReservation?.totalCostRub || 0;
+  const stayScansSpentRub = spentByCategory.stay || 0;
+  const stayEnvelopeRub = Math.max(0, plan.envelopes.stay);
+  const stayCommittedRub = stayScansSpentRub + yachtCostRub;
+  const stayRemainingAfterYachtRub = Math.max(0, stayEnvelopeRub - stayCommittedRub);
+  const stayOverrunRub = Math.max(0, stayCommittedRub - stayEnvelopeRub);
 
   const totalScansSpentRub = recentScans.reduce((acc, s) => acc + s.amountRub, 0);
   const totalCommittedExtraRub = travelInsuranceCostRub + flightDelayCostRub + yachtCostRub;
@@ -416,21 +431,44 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
       <Plane className="w-4 h-4" />
     );
 
-  const activeStayOption =
-    STAY_TYPE_OPTIONS.find((s) => s.id === (plan.stayType || stayType)) ||
-    STAY_TYPE_OPTIONS[2];
+  const resolvedLodgingType: StandardStayType =
+    plan.lodgingType ||
+    (plan.stayType && plan.stayType !== "yacht" ? plan.stayType : null) ||
+    (stayType !== "yacht" ? stayType : "boutique");
+
+  const activeLodgingOption =
+    STANDARD_LODGING_OPTIONS.find((s) => s.id === resolvedLodgingType) ||
+    STANDARD_LODGING_OPTIONS[2];
+
+  const isYachtOnlyStay = Boolean(
+    plan.yachtReservation &&
+      (plan.yachtReservation.bookingMode === "replace_hotel" || plan.stayType === "yacht")
+  );
+
+  const standardLodgingEstimate = useMemo(
+    () =>
+      estimateStandardLodgingRub({
+        lodgingType: resolvedLodgingType,
+        stayStars: plan.stayStars || stayStars,
+        nights: plan.nights,
+        adults,
+        childAges,
+      }),
+    [resolvedLodgingType, plan.stayStars, stayStars, plan.nights, adults, childAges]
+  );
 
   const filteredYachts =
     yachtRegionFilter === "ALL"
       ? YACHT_FLEET
       : YACHT_FLEET.filter((y) => y.regionTag === yachtRegionFilter);
 
-  const handleConfirmYachtBooking = (yacht: YachtOffer) => {
+  const handleConfirmYachtBooking = (
+    yacht: YachtOffer,
+    modeOverride?: "alongside_hotel" | "replace_hotel"
+  ) => {
     const hours = selectedYachtHours[yacht.id] || yacht.minHours;
-    const totalCostRub =
-      hours === yacht.minHours
-        ? yacht.halfDayPriceRub
-        : yacht.pricePerHourRub * hours;
+    const totalCostRub = calculateYachtCharterCostRub(yacht, hours);
+    const activeMode = modeOverride || yachtBookingMode;
 
     const reservation: YachtReservation = {
       offerId: yacht.id,
@@ -441,17 +479,30 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
       guests: Math.min(yacht.capacityGuests, plan.travelers),
       captainIncluded: true,
       totalCostRub,
+      bookingMode: activeMode,
     };
 
     onBookYacht(reservation);
-    setStayType("yacht");
-    setStayStars(5);
     setYachtBookingToast(
-      isRu
-        ? `Яхта «${yacht.name}» забронирована на ${yachtCharterDate} (${hours} ч) и учтена в категории жилья!`
-        : `Yacht "${yacht.name}" booked for ${yachtCharterDate} (${hours}h) in stay budget!`
+      activeMode === "replace_hotel"
+        ? isRu
+          ? `Яхта «${yacht.name}» забронирована на ${yachtCharterDate} (${hours} ч) вместо отеля и учтена в конверте жилья!`
+          : `Yacht "${yacht.name}" booked for ${yachtCharterDate} (${hours}h) replacing hotel stay!`
+        : isRu
+        ? `Яхта «${yacht.name}» добавлена в конверт жилья (${hours} ч) отдельно от отеля!`
+        : `Yacht "${yacht.name}" added to stay budget (${hours}h) alongside your hotel!`
     );
     setTimeout(() => setYachtBookingToast(null), 5000);
+  };
+
+  const handleSwitchYachtMode = (nextMode: "alongside_hotel" | "replace_hotel") => {
+    setYachtBookingMode(nextMode);
+    if (plan.yachtReservation) {
+      onBookYacht({
+        ...plan.yachtReservation,
+        bookingMode: nextMode,
+      });
+    }
   };
 
   const handleQuickExpenseSubmit = (e: React.FormEvent) => {
@@ -510,18 +561,23 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
     },
     {
       key: "stay",
-      title: `${isRu ? activeStayOption.labelRu : activeStayOption.labelEn} · ${
-        plan.stayStars || stayStars
-      }★`,
-      detail: plan.yachtReservation
+      title: isYachtOnlyStay
+        ? isRu
+          ? "Проживание на яхте (чартер)"
+          : "Yacht Stay (No Hotel)"
+        : plan.yachtReservation
+        ? `${isRu ? activeLodgingOption.labelRu : activeLodgingOption.labelEn} · ${
+            plan.stayStars || stayStars
+          }★ + ${isRu ? "Яхта" : "Yacht"}`
+        : `${isRu ? activeLodgingOption.labelRu : activeLodgingOption.labelEn} · ${
+            plan.stayStars || stayStars
+          }★`,
+      detail: isYachtOnlyStay && plan.yachtReservation
         ? `${plan.yachtReservation.yachtName} · ${plan.yachtReservation.hours} ${isRu ? "ч" : "h"}`
+        : plan.yachtReservation
+        ? `${plan.stayDetail} · + ${plan.yachtReservation.yachtName}`
         : plan.stayDetail,
-      icon:
-        (plan.stayType || stayType) === "yacht" ? (
-          <Anchor className="w-4 h-4" />
-        ) : (
-          <Hotel className="w-4 h-4" />
-        ),
+      icon: isYachtOnlyStay ? <Anchor className="w-4 h-4" /> : <Hotel className="w-4 h-4" />,
       iconBoxClass: "bg-purple-500/10 text-purple-400",
       valueClass: "text-white",
       barClass: "bg-gradient-to-r from-purple-500 to-violet-400",
@@ -664,8 +720,16 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                 {plan.toDestination}
               </div>
               <div className="text-[11px] text-slate-500">
-                {isRu ? activeStayOption.labelRu : activeStayOption.labelEn} ·{" "}
-                {plan.stayStars || stayStars}★
+                {isYachtOnlyStay
+                  ? isRu
+                    ? "Яхта (вместо отеля)"
+                    : "Yacht Stay"
+                  : `${isRu ? activeLodgingOption.labelRu : activeLodgingOption.labelEn} · ${
+                      plan.stayStars || stayStars
+                    }★`}
+                {!isYachtOnlyStay && plan.yachtReservation
+                  ? ` + ${isRu ? "Яхта" : "Yacht"}`
+                  : ""}
               </div>
             </div>
           </div>
@@ -848,11 +912,14 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* #13 Tour-Operator Stay Type + Star Rating (1★–5★) */}
+              {/* #13 Standard Hotel/Villa Lodging + Stars (Separated from Yacht Reservation) */}
               <div className="bg-[#0F141F] border border-slate-800 rounded-xl p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-300">
-                    {isRu ? "Жильё (как у туроператора):" : "Accommodation Category:"}
+                  <span className="text-[11px] font-semibold text-slate-300 inline-flex items-center gap-1.5">
+                    <Hotel className="w-3.5 h-3.5 text-purple-400" />
+                    <span>
+                      {isRu ? "Стандартное жильё (отели / виллы):" : "Standard Hotel / Villa Lodging:"}
+                    </span>
                   </span>
                   <div className="flex items-center gap-1">
                     {[1, 2, 3, 4, 5].map((star) => (
@@ -876,7 +943,7 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">
-                  {STAY_TYPE_OPTIONS.map((opt) => (
+                  {STANDARD_LODGING_OPTIONS.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -884,47 +951,125 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                         setStayType(opt.id);
                         setStayStars(opt.defaultStars);
                         onSelectStayOption(opt.id, opt.defaultStars);
-                        if (opt.id === "yacht") {
-                          setIsStayExpanded(true);
-                        }
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition inline-flex items-center gap-1 cursor-pointer ${
-                        stayType === opt.id
-                          ? "bg-cyan-500/15 border-cyan-500/60 text-cyan-300"
+                        resolvedLodgingType === opt.id && !isYachtOnlyStay
+                          ? "bg-purple-500/20 border-purple-500/60 text-purple-200"
                           : "bg-[#141A28] border-slate-800 text-slate-400 hover:text-white"
                       }`}
                     >
-                      {opt.id === "yacht" && <Anchor className="w-3 h-3" />}
                       <span>{isRu ? opt.labelRu : opt.labelEn}</span>
                     </button>
                   ))}
                 </div>
 
-                {/* Inline Yacht Charter Picker when Yacht is chosen in Stay Booking */}
-                {stayType === "yacht" && (
-                  <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                    <div className="text-[11px] font-semibold text-cyan-300 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Ship className="w-3.5 h-3.5" />
-                        <span>
-                          {isRu
-                            ? "Выберите яхту при бронировании:"
-                            : "Select Yacht for Booking:"}
-                        </span>
-                      </span>
-                      {plan.yachtReservation && (
-                        <button
-                          type="button"
-                          onClick={onCancelYacht}
-                          className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
-                        >
-                          {isRu ? "Сбросить бронь" : "Clear"}
-                        </button>
-                      )}
+                <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
+                  <span>
+                    {isYachtOnlyStay
+                      ? isRu
+                        ? "Отель отключён (выбрано проживание на яхте)"
+                        : "Hotel disabled (replaced by yacht stay)"
+                      : isRu
+                      ? `Ориентир отеля/виллы (${nights} н.):`
+                      : `Est. hotel/villa (${nights}n):`}
+                  </span>
+                  <span className="font-mono font-semibold text-purple-300">
+                    {isYachtOnlyStay
+                      ? formatMoneyFromRub(0, currency, lang)
+                      : formatMoneyFromRub(standardLodgingEstimate.totalRub, currency, lang)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Separate Yacht Reservation Section inside Stay Configurator */}
+              <div className="bg-[#0F141F] border border-cyan-500/30 rounded-xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditYachtOpen((v) => !v)}
+                    className="text-[11px] font-semibold text-cyan-300 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Anchor className="w-3.5 h-3.5" />
+                    <span>
+                      {isRu
+                        ? "Бронирование яхты (отдельно от отеля/виллы)"
+                        : "Yacht Reservation (Separate Marine Option)"}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        isEditYachtOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                  {plan.yachtReservation ? (
+                    <button
+                      type="button"
+                      onClick={onCancelYacht}
+                      className="text-[10px] text-rose-300 hover:text-rose-200 cursor-pointer"
+                    >
+                      {isRu ? "Сбросить яхту" : "Clear yacht"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsEditYachtOpen((v) => !v)}
+                      className="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold cursor-pointer"
+                    >
+                      {isEditYachtOpen
+                        ? isRu
+                          ? "Скрыть"
+                          : "Hide"
+                        : isRu
+                        ? "+ Добавить яхту"
+                        : "+ Add Yacht"}
+                    </button>
+                  )}
+                </div>
+
+                {plan.yachtReservation && (
+                  <div className="text-[11px] bg-emerald-500/10 border border-emerald-500/35 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-emerald-200">
+                    <span className="truncate">
+                      {plan.yachtReservation.yachtName} ({plan.yachtReservation.hours}{" "}
+                      {isRu ? "ч" : "h"})
+                    </span>
+                    <span className="font-mono font-bold shrink-0">
+                      {formatMoneyFromRub(plan.yachtReservation.totalCostRub, currency, lang)}
+                    </span>
+                  </div>
+                )}
+
+                {isEditYachtOpen && (
+                  <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchYachtMode("alongside_hotel")}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                          yachtBookingMode === "alongside_hotel"
+                            ? "bg-cyan-500/15 border-cyan-500/60 text-cyan-200"
+                            : "bg-[#141A28] border-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {isRu ? "+ Вместе с отелем" : "+ Alongside Hotel"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchYachtMode("replace_hotel")}
+                        className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                          yachtBookingMode === "replace_hotel"
+                            ? "bg-cyan-500/15 border-cyan-500/60 text-cyan-200"
+                            : "bg-[#141A28] border-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {isRu ? "Вместо отеля (на яхте)" : "Replace Hotel (Yacht Stay)"}
+                      </button>
                     </div>
+
                     <div className="grid grid-cols-1 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
                       {YACHT_FLEET.map((yacht) => {
                         const isBooked = plan.yachtReservation?.offerId === yacht.id;
+                        const hours = selectedYachtHours[yacht.id] || yacht.minHours;
+                        const yachtPrice = calculateYachtCharterCostRub(yacht, hours);
                         return (
                           <button
                             key={yacht.id}
@@ -941,13 +1086,13 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                                 {yacht.name}
                               </div>
                               <div className="text-[10px] text-slate-400 truncate">
-                                {isRu ? yacht.marinaRu : yacht.marinaEn} · {yacht.minHours}{" "}
+                                {isRu ? yacht.marinaRu : yacht.marinaEn} · {hours}{" "}
                                 {isRu ? "ч" : "h"} · {yacht.capacityGuests}{" "}
                                 {isRu ? "гост." : "pax"}
                               </div>
                             </div>
                             <div className="text-[11px] font-mono font-bold text-cyan-300 shrink-0">
-                              {formatMoneyFromRub(yacht.halfDayPriceRub, currency, lang)}
+                              {formatMoneyFromRub(yachtPrice, currency, lang)}
                             </div>
                           </button>
                         );
@@ -1210,58 +1355,29 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Quick-Action Scan Card + Yacht Charter Shortcut */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3">
-          <div className="bg-gradient-to-r from-cyan-950/40 to-violet-950/40 border border-cyan-500/30 rounded-2xl p-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-cyan-500 to-violet-600 flex items-center justify-center shadow-lg shadow-cyan-500/25 shrink-0">
-                <Camera className="w-5 h-5 text-white" />
+        {/* Visited Countries Map Shortcut */}
+        <button
+          type="button"
+          onClick={onOpenExplore}
+          className="w-full bg-[#141A28] hover:border-cyan-500/50 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center shrink-0">
+              <Globe className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {isRu ? "Карта посещений стран" : "Visited Countries Map"}
               </div>
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate">
-                  {isRu ? "Оцифровать чек" : "Scan receipt"}
-                </div>
-                <div className="text-[11px] text-slate-400 truncate">
-                  {recentScans[0]
-                    ? `${recentScans[0].venue} · +${recentScans[0].totalMiles} m`
-                    : isRu
-                    ? "Сохраняй меню и копи мили"
-                    : "Earn Nomad Miles"}
-                </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {isRu
+                  ? `Отмечено стран: ${visitedCountriesCount} · подсветка маршрута`
+                  : `Visited countries: ${visitedCountriesCount} · live route map`}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenScanner("receipt")}
-              className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold px-3.5 py-2 rounded-xl text-xs transition active:scale-95 shadow-lg shadow-cyan-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {isRu ? "Скан" : "Scan"}
-            </button>
           </div>
-
-          <button
-            type="button"
-            onClick={onOpenExplore}
-            className="bg-[#141A28] hover:border-cyan-500/50 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-3 text-left transition cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center shrink-0">
-                <Globe className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate">
-                  {isRu ? "Карта посещений стран" : "Visited Countries Map"}
-                </div>
-                <div className="text-[11px] text-slate-400 truncate">
-                  {isRu
-                    ? `Отмечено стран: ${visitedCountriesCount} · подсветка маршрута`
-                    : `Visited countries: ${visitedCountriesCount} · live route map`}
-                </div>
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-          </button>
-        </div>
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
       </div>
 
       {/* RIGHT COLUMN: Envelopes + Slide-Down Transport + Embedded Expense Calculator */}
@@ -1463,6 +1579,24 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                               className={`relative h-full rounded-full ${activeBarClass}`}
                             />
                           </div>
+
+                          {/* Clear Lodging vs Yacht Separation Strip inside Stay Card */}
+                          {isStayCard && (plan.yachtReservation || isStayExpanded) && (
+                            <div className="pt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums border-t border-slate-800/70">
+                              <span className="text-purple-300">
+                                {isRu ? "Отель/Вилла:" : "Hotel/Villa:"}{" "}
+                                {isYachtOnlyStay
+                                  ? isRu
+                                    ? "0 ₽ (заменено яхтой)"
+                                    : "0 (replaced by yacht)"
+                                  : formatMoneyFromRub(stayRemainingAfterYachtRub, currency, lang)}
+                              </span>
+                              <span className="text-cyan-300">
+                                {isRu ? "Яхта:" : "Yacht:"}{" "}
+                                {formatMoneyFromRub(yachtCostRub, currency, lang)}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1614,243 +1748,491 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
                         </div>
                       )}
 
-                      {/* SLIDE-DOWN HOTEL, VILLA & YACHT BOOKING DRAWER */}
+                      {/* SLIDE-DOWN STAY SELECTION FLOW: STANDARD LODGING VS YACHT RESERVATION */}
                       {isStayCard && isStayExpanded && (
-                        <div className="bg-[#0B0F19] border border-purple-500/35 rounded-xl p-3.5 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-purple-300">
-                              {isRu
-                                ? "Бронирование жилья (отели, виллы и яхты):"
-                                : "Stay & Yacht Charter Booking:"}
-                            </span>
-
-                            <div className="flex items-center gap-1">
-                              {[1, 2, 3, 4, 5].map((star) => (
-                                <button
-                                  key={star}
-                                  type="button"
-                                  onClick={() => {
-                                    setStayStars(star);
-                                    onSelectStayOption(plan.stayType || stayType, star);
-                                  }}
-                                  aria-label={`Set ${star} stars`}
-                                  className="p-0.5 cursor-pointer"
-                                >
-                                  <Star
-                                    className={`w-3.5 h-3.5 ${
-                                      star <= (plan.stayStars || stayStars)
-                                        ? "fill-amber-400 text-amber-400"
-                                        : "text-slate-600"
-                                    }`}
-                                  />
-                                </button>
-                              ))}
+                        <div className="bg-[#0B0F19] border border-purple-500/35 rounded-xl p-3.5 space-y-3.5">
+                          {/* Live Stay Envelope Breakdown Header */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <div className="bg-[#141A28] border border-slate-800 rounded-lg p-2">
+                              <div className="text-[10px] text-slate-400">
+                                {isRu ? "Конверт жилья" : "Stay Envelope"}
+                              </div>
+                              <div className="text-xs font-extrabold font-mono text-white tabular-nums mt-0.5">
+                                {formatMoneyFromRub(stayEnvelopeRub, currency, lang)}
+                              </div>
+                            </div>
+                            <div className="bg-[#141A28] border border-purple-500/30 rounded-lg p-2">
+                              <div className="text-[10px] text-purple-300">
+                                {isRu ? "Отель / Вилла" : "Hotel / Villa"}
+                              </div>
+                              <div className="text-xs font-extrabold font-mono text-purple-200 tabular-nums mt-0.5">
+                                {isYachtOnlyStay
+                                  ? isRu
+                                    ? "0 ₽ (яхта)"
+                                    : "0 (yacht)"
+                                  : formatMoneyFromRub(stayRemainingAfterYachtRub, currency, lang)}
+                              </div>
+                            </div>
+                            <div className="bg-[#141A28] border border-cyan-500/30 rounded-lg p-2">
+                              <div className="text-[10px] text-cyan-300">
+                                {isRu ? "Бронь яхты" : "Yacht Charter"}
+                              </div>
+                              <div className="text-xs font-extrabold font-mono text-cyan-300 tabular-nums mt-0.5">
+                                {formatMoneyFromRub(yachtCostRub, currency, lang)}
+                              </div>
+                            </div>
+                            <div
+                              className={`bg-[#141A28] border rounded-lg p-2 ${
+                                stayOverrunRub > 0
+                                  ? "border-rose-500/40"
+                                  : "border-emerald-500/30"
+                              }`}
+                            >
+                              <div className="text-[10px] text-slate-400">
+                                {stayOverrunRub > 0
+                                  ? isRu
+                                    ? "Превышение"
+                                    : "Over Envelope"
+                                  : isRu
+                                  ? "Остаток жилья"
+                                  : "Stay Balance"}
+                              </div>
+                              <div
+                                className={`text-xs font-extrabold font-mono tabular-nums mt-0.5 ${
+                                  stayOverrunRub > 0 ? "text-rose-400" : "text-emerald-400"
+                                }`}
+                              >
+                                {stayOverrunRub > 0
+                                  ? `-${formatMoneyFromRub(stayOverrunRub, currency, lang)}`
+                                  : formatMoneyFromRub(stayRemainingAfterYachtRub, currency, lang)}
+                              </div>
                             </div>
                           </div>
 
-                          {/* Hotel / Villa / Yacht Category Pills */}
-                          <div className="flex flex-wrap gap-1.5">
-                            {STAY_TYPE_OPTIONS.map((opt) => {
-                              const isCurrent = (plan.stayType || stayType) === opt.id;
-                              return (
+                          {stayOverrunRub > 0 && plan.envelopes.reserve >= 5000 && (
+                            <div className="bg-amber-500/10 border border-amber-500/40 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                              <span>
+                                {isRu
+                                  ? `Стоимость яхты превышает текущий конверт жилья на ${formatMoneyFromRub(
+                                      stayOverrunRub,
+                                      currency,
+                                      lang
+                                    )}.`
+                                  : `Yacht booking exceeds Stay envelope by ${formatMoneyFromRub(
+                                      stayOverrunRub,
+                                      currency,
+                                      lang
+                                    )}.`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const transfer = Math.min(
+                                    plan.envelopes.reserve,
+                                    Math.ceil(stayOverrunRub / 5000) * 5000
+                                  );
+                                  if (transfer > 0) onAdjustEnvelope("stay", transfer);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 font-semibold cursor-pointer"
+                              >
+                                {isRu ? "Покрыть из резерва" : "Fund from Reserve"}
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Separated Tabs: Standard Hotel/Villa Lodging vs Yacht Reservation */}
+                          <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#141A28] border border-slate-800 rounded-xl">
+                            <button
+                              type="button"
+                              onClick={() => setStayFlowTab("lodging")}
+                              className={`py-2 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                stayFlowTab === "lodging"
+                                  ? "bg-purple-500/20 border border-purple-500/50 text-purple-200"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              <Hotel className="w-3.5 h-3.5" />
+                              <span>
+                                {isRu ? "Отели и виллы" : "Hotels & Villas"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setStayFlowTab("yacht")}
+                              className={`py-2 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                stayFlowTab === "yacht"
+                                  ? "bg-cyan-500/20 border border-cyan-500/50 text-cyan-200"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              <Anchor className="w-3.5 h-3.5" />
+                              <span>
+                                {isRu ? "Бронирование яхты" : "Yacht Reservation"}
+                              </span>
+                              {yachtCostRub > 0 && (
+                                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                              )}
+                            </button>
+                          </div>
+
+                          {stayFlowTab === "lodging" ? (
+                            /* SECTION A: STANDARD HOTEL / APARTMENT / VILLA LODGING */
+                            <div className="space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-purple-300">
+                                  {isRu
+                                    ? "Стандартное размещение (отели, апартаменты, виллы):"
+                                    : "Standard Lodging Category (Hotels, Resorts & Villas):"}
+                                </span>
+
+                                <div className="flex items-center gap-1">
+                                  {[1, 2, 3, 4, 5].map((star) => (
+                                    <button
+                                      key={star}
+                                      type="button"
+                                      onClick={() => {
+                                        setStayStars(star);
+                                        onSelectStayOption(resolvedLodgingType, star);
+                                      }}
+                                      aria-label={`Set ${star} stars`}
+                                      className="p-0.5 cursor-pointer"
+                                    >
+                                      <Star
+                                        className={`w-3.5 h-3.5 ${
+                                          star <= (plan.stayStars || stayStars)
+                                            ? "fill-amber-400 text-amber-400"
+                                            : "text-slate-600"
+                                        }`}
+                                      />
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {STANDARD_LODGING_OPTIONS.map((opt) => {
+                                  const isCurrent =
+                                    resolvedLodgingType === opt.id && !isYachtOnlyStay;
+                                  const optEst = estimateStandardLodgingRub({
+                                    lodgingType: opt.id,
+                                    stayStars: opt.defaultStars,
+                                    nights: plan.nights,
+                                    adults,
+                                    childAges,
+                                  });
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setStayType(opt.id);
+                                        setStayStars(opt.defaultStars);
+                                        setYachtBookingMode("alongside_hotel");
+                                        onSelectStayOption(opt.id, opt.defaultStars);
+                                      }}
+                                      className={`p-2.5 rounded-xl border text-left transition cursor-pointer space-y-1 ${
+                                        isCurrent
+                                          ? "bg-purple-500/15 border-purple-500/60 text-purple-100"
+                                          : "bg-[#141A28] border-slate-800 hover:border-purple-500/40 text-slate-300"
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold">
+                                          {isRu ? opt.labelRu : opt.labelEn} · {opt.defaultStars}★
+                                        </span>
+                                        <span className="text-[11px] font-mono font-bold text-purple-300">
+                                          ~{formatMoneyFromRub(optEst.totalRub, currency, lang)}
+                                        </span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        {isRu ? opt.descRu : opt.descEn} (
+                                        {formatMoneyFromRub(optEst.perNightRub, currency, lang)}/
+                                        {isRu ? "ночь" : "night"})
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {isYachtOnlyStay && plan.yachtReservation && (
+                                <div className="bg-cyan-500/10 border border-cyan-500/35 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-cyan-200">
+                                  <span>
+                                    {isRu
+                                      ? "Сейчас яхта заменяет отель. Нажмите на категорию жилья выше или кнопку справа, чтобы совместить отель и яхту."
+                                      : "Yacht currently replaces hotel lodging. Choose a category above or restore hotel alongside yacht."}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSwitchYachtMode("alongside_hotel")}
+                                    className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-100 font-semibold cursor-pointer"
+                                  >
+                                    {isRu ? "Совместить с отелем" : "Keep Hotel + Yacht"}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            /* SECTION B: YACHT RESERVATION (CLEARLY SEPARATED MARINE BOOKING) */
+                            <div className="space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                                  <Ship className="w-3.5 h-3.5 text-cyan-400" />
+                                  <span>
+                                    {isRu
+                                      ? "Выбор яхты в конверте жилья:"
+                                      : "Yacht Charter within Stay Budget:"}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#141A28] border border-slate-800 text-[11px] text-slate-300">
+                                    <Calendar className="w-3 h-3 text-cyan-400" />
+                                    <input
+                                      type="date"
+                                      value={yachtCharterDate}
+                                      onChange={(e) => setYachtCharterDate(e.target.value)}
+                                      aria-label="Yacht booking date"
+                                      className="bg-transparent text-[11px] text-white focus:outline-none font-mono"
+                                    />
+                                  </div>
+                                  {["ALL", "Стамбул", "Дубай", "Пхукет", "Бали"].map((region) => (
+                                    <button
+                                      key={region}
+                                      type="button"
+                                      onClick={() => setYachtRegionFilter(region)}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                                        yachtRegionFilter === region
+                                          ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
+                                          : "bg-[#141A28] border-slate-800 text-slate-400 hover:text-white"
+                                      }`}
+                                    >
+                                      {region === "ALL" ? (isRu ? "Все" : "All") : region}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              {/* Mode toggle: Alongside Hotel/Villa vs Replace Hotel */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                                 <button
-                                  key={opt.id}
                                   type="button"
-                                  onClick={() => {
-                                    setStayType(opt.id);
-                                    setStayStars(opt.defaultStars);
-                                    onSelectStayOption(opt.id, opt.defaultStars);
-                                  }}
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border inline-flex items-center gap-1 transition cursor-pointer ${
-                                    isCurrent
-                                      ? "bg-purple-500/20 border-purple-500/60 text-purple-200"
+                                  onClick={() => handleSwitchYachtMode("alongside_hotel")}
+                                  className={`p-2 rounded-lg text-left border transition cursor-pointer ${
+                                    yachtBookingMode === "alongside_hotel"
+                                      ? "bg-cyan-500/15 border-cyan-500/60 text-cyan-200"
                                       : "bg-[#141A28] border-slate-800 text-slate-400 hover:text-white"
                                   }`}
                                 >
-                                  {opt.id === "yacht" && <Anchor className="w-3 h-3 text-cyan-400" />}
-                                  <span>{isRu ? opt.labelRu : opt.labelEn}</span>
+                                  <div className="text-[11px] font-bold">
+                                    {isRu
+                                      ? "Чартер + Отель / Вилла"
+                                      : "Charter Alongside Hotel/Villa"}
+                                  </div>
+                                  <div className="text-[10px] opacity-80">
+                                    {isRu
+                                      ? "Остаток конверта жилья сохраняется за отелем"
+                                      : "Remaining stay envelope stays available for hotel"}
+                                  </div>
                                 </button>
-                              );
-                            })}
-                          </div>
-
-                          {/* Yacht Charter Fleet Selection inside Stay Booking */}
-                          <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                                <Anchor className="w-3.5 h-3.5 text-cyan-400" />
-                                <span>
-                                  {isRu
-                                    ? "Бронирование яхты (вместо отеля или доп. фрахт)"
-                                    : "Yacht Booking (Charter Fleet)"}
-                                </span>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#141A28] border border-slate-800 text-[11px] text-slate-300">
-                                  <Calendar className="w-3 h-3 text-cyan-400" />
-                                  <input
-                                    type="date"
-                                    value={yachtCharterDate}
-                                    onChange={(e) => setYachtCharterDate(e.target.value)}
-                                    aria-label="Yacht booking date"
-                                    className="bg-transparent text-[11px] text-white focus:outline-none font-mono"
-                                  />
-                                </div>
-                                {["ALL", "Стамбул", "Дубай", "Пхукет", "Бали"].map((region) => (
-                                  <button
-                                    key={region}
-                                    type="button"
-                                    onClick={() => setYachtRegionFilter(region)}
-                                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
-                                      yachtRegionFilter === region
-                                        ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
-                                        : "bg-[#141A28] border-slate-800 text-slate-400 hover:text-white"
-                                    }`}
-                                  >
-                                    {region === "ALL" ? (isRu ? "Все" : "All") : region}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            {plan.yachtReservation && (
-                              <div className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-                                <div className="text-[11px] text-emerald-200 min-w-0">
-                                  <strong className="text-white">
-                                    {plan.yachtReservation.yachtName}
-                                  </strong>{" "}
-                                  · {plan.yachtReservation.marina} · {plan.yachtReservation.date} ·{" "}
-                                  {plan.yachtReservation.hours} {isRu ? "ч" : "h"} (
-                                  <span className="font-mono font-bold">
-                                    {formatMoneyFromRub(
-                                      plan.yachtReservation.totalCostRub,
-                                      currency,
-                                      lang
-                                    )}
-                                  </span>
-                                  )
-                                </div>
                                 <button
                                   type="button"
-                                  onClick={onCancelYacht}
-                                  className="px-2.5 py-1 rounded-lg bg-[#0F141F] border border-slate-700 hover:border-rose-500/50 text-[11px] text-slate-300 hover:text-rose-300 inline-flex items-center gap-1 cursor-pointer"
+                                  onClick={() => handleSwitchYachtMode("replace_hotel")}
+                                  className={`p-2 rounded-lg text-left border transition cursor-pointer ${
+                                    yachtBookingMode === "replace_hotel"
+                                      ? "bg-cyan-500/15 border-cyan-500/60 text-cyan-200"
+                                      : "bg-[#141A28] border-slate-800 text-slate-400 hover:text-white"
+                                  }`}
                                 >
-                                  <X className="w-3 h-3" />
-                                  <span>{isRu ? "Отменить бронь" : "Cancel"}</span>
+                                  <div className="text-[11px] font-bold">
+                                    {isRu
+                                      ? "Вместо отеля (ночёвка на борту)"
+                                      : "Stay Aboard (Replaces Hotel)"}
+                                  </div>
+                                  <div className="text-[10px] opacity-80">
+                                    {isRu
+                                      ? "Стандартное жильё обнуляется, бюджет уходит на яхту"
+                                      : "Standard lodging set to 0, envelope dedicated to yacht"}
+                                  </div>
                                 </button>
                               </div>
-                            )}
 
-                            {yachtBookingToast && (
-                              <div className="text-[11px] text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
-                                <Check className="w-3.5 h-3.5 shrink-0" />
-                                <span>{yachtBookingToast}</span>
-                              </div>
-                            )}
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              {filteredYachts.map((yacht) => {
-                                const hours = selectedYachtHours[yacht.id] || yacht.minHours;
-                                const totalRub =
-                                  hours === yacht.minHours
-                                    ? yacht.halfDayPriceRub
-                                    : yacht.pricePerHourRub * hours;
-                                const isBooked = plan.yachtReservation?.offerId === yacht.id;
-
-                                return (
-                                  <div
-                                    key={yacht.id}
-                                    className={`bg-[#141A28] border rounded-xl overflow-hidden flex flex-col justify-between transition ${
-                                      isBooked ? "border-emerald-500/60" : "border-slate-800"
-                                    }`}
+                              {plan.yachtReservation && (
+                                <div className="bg-emerald-500/10 border border-emerald-500/40 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+                                  <div className="text-[11px] text-emerald-200 min-w-0">
+                                    <strong className="text-white">
+                                      {plan.yachtReservation.yachtName}
+                                    </strong>{" "}
+                                    · {plan.yachtReservation.marina} · {plan.yachtReservation.date} ·{" "}
+                                    {plan.yachtReservation.hours} {isRu ? "ч" : "h"} (
+                                    <span className="font-mono font-bold">
+                                      {formatMoneyFromRub(
+                                        plan.yachtReservation.totalCostRub,
+                                        currency,
+                                        lang
+                                      )}
+                                    </span>
+                                    )
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={onCancelYacht}
+                                    className="px-2.5 py-1 rounded-lg bg-[#0F141F] border border-slate-700 hover:border-rose-500/50 text-[11px] text-slate-300 hover:text-rose-300 inline-flex items-center gap-1 cursor-pointer"
                                   >
-                                    <div className="h-28 relative bg-slate-900">
-                                      <img
-                                        src={yacht.imageUrl}
-                                        alt={yacht.name}
-                                        className="w-full h-full object-cover"
-                                      />
-                                      <div className="absolute inset-0 bg-gradient-to-t from-[#141A28] via-transparent to-transparent" />
-                                      <div className="absolute bottom-1.5 left-2 right-2 flex items-center justify-between text-[10px]">
-                                        <span className="font-semibold text-cyan-300 bg-[#0A0D14]/80 px-2 py-0.5 rounded-md truncate">
-                                          {isRu ? yacht.marinaRu : yacht.marinaEn}
-                                        </span>
-                                        <span className="font-mono font-bold text-white bg-[#0A0D14]/80 px-2 py-0.5 rounded-md shrink-0">
-                                          {yacht.capacityGuests} · {yacht.lengthMeters}m
-                                        </span>
-                                      </div>
-                                    </div>
+                                    <X className="w-3 h-3" />
+                                    <span>{isRu ? "Отменить бронь" : "Cancel"}</span>
+                                  </button>
+                                </div>
+                              )}
 
-                                    <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
-                                      <div>
-                                        <div className="text-xs font-bold text-white truncate">
-                                          {yacht.name}
-                                        </div>
-                                        <div className="text-[10px] text-slate-400 line-clamp-2 mt-0.5">
-                                          {isRu ? yacht.includesRu : yacht.includesEn}
+                              {yachtBookingToast && (
+                                <div className="text-[11px] text-emerald-300 bg-emerald-500/15 border border-emerald-500/40 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                                  <Check className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{yachtBookingToast}</span>
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {filteredYachts.map((yacht) => {
+                                  const hours = selectedYachtHours[yacht.id] || yacht.minHours;
+                                  const totalRub = calculateYachtCharterCostRub(yacht, hours);
+                                  const isBooked = plan.yachtReservation?.offerId === yacht.id;
+                                  const fitsStayEnvelope =
+                                    totalRub + stayScansSpentRub <= stayEnvelopeRub;
+                                  const afterYachtLeft = Math.max(
+                                    0,
+                                    stayEnvelopeRub - stayScansSpentRub - totalRub
+                                  );
+
+                                  return (
+                                    <div
+                                      key={yacht.id}
+                                      className={`bg-[#141A28] border rounded-xl overflow-hidden flex flex-col justify-between transition ${
+                                        isBooked ? "border-emerald-500/60" : "border-slate-800"
+                                      }`}
+                                    >
+                                      <div className="h-28 relative bg-slate-900">
+                                        <img
+                                          src={yacht.imageUrl}
+                                          alt={yacht.name}
+                                          className="w-full h-full object-cover"
+                                        />
+                                        <div className="absolute inset-0 bg-gradient-to-t from-[#141A28] via-transparent to-transparent" />
+                                        <div className="absolute bottom-1.5 left-2 right-2 flex items-center justify-between text-[10px]">
+                                          <span className="font-semibold text-cyan-300 bg-[#0A0D14]/80 px-2 py-0.5 rounded-md truncate">
+                                            {isRu ? yacht.marinaRu : yacht.marinaEn}
+                                          </span>
+                                          <span className="font-mono font-bold text-white bg-[#0A0D14]/80 px-2 py-0.5 rounded-md shrink-0">
+                                            {yacht.capacityGuests} · {yacht.lengthMeters}m
+                                          </span>
                                         </div>
                                       </div>
 
-                                      <div className="space-y-2 pt-1.5 border-t border-slate-800/80">
-                                        <div className="flex items-center justify-between gap-1.5">
-                                          <div className="flex items-center gap-1">
-                                            {[yacht.minHours, 6, 8]
-                                              .filter((v, i, a) => a.indexOf(v) === i)
-                                              .map((h) => (
-                                                <button
-                                                  key={h}
-                                                  type="button"
-                                                  onClick={() =>
-                                                    setSelectedYachtHours((prev) => ({
-                                                      ...prev,
-                                                      [yacht.id]: h,
-                                                    }))
-                                                  }
-                                                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border cursor-pointer ${
-                                                    hours === h
-                                                      ? "bg-cyan-500/20 border-cyan-500/60 text-cyan-300"
-                                                      : "bg-[#0F141F] border-slate-800 text-slate-400"
-                                                  }`}
-                                                >
-                                                  {h} {isRu ? "ч" : "h"}
-                                                </button>
-                                              ))}
+                                      <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
+                                        <div>
+                                          <div className="text-xs font-bold text-white truncate">
+                                            {yacht.name}
                                           </div>
-                                          <div className="text-right">
-                                            <div className="text-xs font-extrabold text-cyan-300 font-mono tabular-nums">
-                                              {formatMoneyFromRub(totalRub, currency, lang)}
+                                          <div className="text-[10px] text-slate-400 line-clamp-2 mt-0.5">
+                                            {isRu ? yacht.includesRu : yacht.includesEn}
+                                          </div>
+                                        </div>
+
+                                        <div className="space-y-2 pt-1.5 border-t border-slate-800/80">
+                                          <div className="flex items-center justify-between gap-1.5">
+                                            <div className="flex flex-wrap items-center gap-1">
+                                              {[yacht.minHours, 6, 8, 24]
+                                                .filter((v, i, a) => a.indexOf(v) === i)
+                                                .map((h) => (
+                                                  <button
+                                                    key={h}
+                                                    type="button"
+                                                    onClick={() =>
+                                                      setSelectedYachtHours((prev) => ({
+                                                        ...prev,
+                                                        [yacht.id]: h,
+                                                      }))
+                                                    }
+                                                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border cursor-pointer ${
+                                                      hours === h
+                                                        ? "bg-cyan-500/20 border-cyan-500/60 text-cyan-300"
+                                                        : "bg-[#0F141F] border-slate-800 text-slate-400"
+                                                    }`}
+                                                  >
+                                                    {h === 24
+                                                      ? isRu
+                                                        ? "24ч"
+                                                        : "24h"
+                                                      : `${h}${isRu ? "ч" : "h"}`}
+                                                  </button>
+                                                ))}
+                                            </div>
+                                            <div className="text-right">
+                                              <div className="text-xs font-extrabold text-cyan-300 font-mono tabular-nums">
+                                                {formatMoneyFromRub(totalRub, currency, lang)}
+                                              </div>
                                             </div>
                                           </div>
-                                        </div>
 
-                                        <button
-                                          type="button"
-                                          onClick={() => handleConfirmYachtBooking(yacht)}
-                                          className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
-                                            isBooked
-                                              ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-300"
-                                              : "bg-gradient-to-r from-cyan-500 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-slate-950"
-                                          }`}
-                                        >
-                                          <Anchor className="w-3 h-3" />
-                                          <span>
-                                            {isBooked
+                                          <div
+                                            className={`text-[10px] font-mono ${
+                                              fitsStayEnvelope
+                                                ? "text-emerald-400"
+                                                : "text-amber-300"
+                                            }`}
+                                          >
+                                            {fitsStayEnvelope
                                               ? isRu
-                                                ? "Забронировано · Обновить"
-                                                : "Booked · Update"
+                                                ? `В конверте · на отель: ${formatMoneyFromRub(
+                                                    afterYachtLeft,
+                                                    currency,
+                                                    lang
+                                                  )}`
+                                                : `Fits budget · hotel left: ${formatMoneyFromRub(
+                                                    afterYachtLeft,
+                                                    currency,
+                                                    lang
+                                                  )}`
                                               : isRu
-                                              ? "Забронировать яхту"
-                                              : "Book Yacht"}
-                                          </span>
-                                        </button>
+                                              ? `Выше конверта жилья на ${formatMoneyFromRub(
+                                                  totalRub + stayScansSpentRub - stayEnvelopeRub,
+                                                  currency,
+                                                  lang
+                                                )}`
+                                              : `Over stay envelope by ${formatMoneyFromRub(
+                                                  totalRub + stayScansSpentRub - stayEnvelopeRub,
+                                                  currency,
+                                                  lang
+                                                )}`}
+                                          </div>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => handleConfirmYachtBooking(yacht)}
+                                            className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
+                                              isBooked
+                                                ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-300"
+                                                : "bg-gradient-to-r from-cyan-500 to-violet-600 hover:from-cyan-400 hover:to-violet-500 text-slate-950"
+                                            }`}
+                                          >
+                                            <Anchor className="w-3 h-3" />
+                                            <span>
+                                              {isBooked
+                                                ? isRu
+                                                  ? "Забронировано · Обновить"
+                                                  : "Booked · Update"
+                                                : isRu
+                                                ? "Забронировать яхту"
+                                                : "Book Yacht"}
+                                            </span>
+                                          </button>
+                                        </div>
                                       </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </div>
                       )}
                     </div>

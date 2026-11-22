@@ -3,7 +3,8 @@ export type AppLang = "RU" | "EN" | "AR";
 export type ActiveTab = "budget" | "timeline" | "gastro" | "explore" | "pass";
 export type EnvelopeCategory = "transport" | "stay" | "food" | "transitAndSights" | "reserve";
 export type TripStyle = "streetfood" | "balanced" | "comfort" | "backpacker" | "vip_black";
-export type StayType = "hostel" | "apartment" | "boutique" | "resort" | "villa" | "yacht";
+export type StandardStayType = "hostel" | "apartment" | "boutique" | "resort" | "villa";
+export type StayType = StandardStayType | "yacht";
 export type TransportMode = "flight" | "train" | "car";
 
 export interface BudgetEnvelopes {
@@ -64,6 +65,7 @@ export interface YachtReservation {
   guests: number;
   captainIncluded: boolean;
   totalCostRub: number;
+  bookingMode?: "alongside_hotel" | "replace_hotel";
 }
 
 export interface PrivateChefPackage {
@@ -123,6 +125,7 @@ export interface TripPlan {
   travelers: number;
   childAges?: number[];
   stayType?: StayType;
+  lodgingType?: StandardStayType;
   stayStars?: number;
   transportMode?: TransportMode;
   selectedTransportId?: string;
@@ -206,3 +209,52 @@ export interface ScannedEntry {
   gpsDistanceKm?: number;
   antiFraudStatus?: "verified" | "gps_mismatch" | "no_gps";
 }
+
+export type VoiceCommandActionType =
+  | "ADD_EXPENSE"
+  | "ADJUST_ENVELOPE"
+  | "SWITCH_TAB"
+  | "SET_CURRENCY"
+  | "SET_LANGUAGE"
+  | "OPEN_SCANNER"
+  | "SELECT_STAY"
+  | "BOOK_YACHT"
+  | "TOGGLE_INSURANCE"
+  | "GENERATE_TRIP"
+  | "GENERATE_ROUTES"
+  | "FIND_NEARBY"
+  | "UNKNOWN";
+
+export interface VoiceCommandResult {
+  transcript: string;
+  action: VoiceCommandActionType;
+  requiresConfirmation: boolean;
+  spokenSummary: string;
+  // Typed parameters for dispatched actions
+  venue?: string;
+  dishOrNote?: string;
+  localAmountLabel?: string;
+  amountRub?: number;
+  category?: EnvelopeCategory;
+  envelopeKey?: "transport" | "stay" | "food" | "transitAndSights";
+  deltaRub?: number;
+  tab?: ActiveTab;
+  currencyCode?: CurrencyCode;
+  targetLang?: AppLang;
+  scanMode?: "receipt" | "streetfood";
+  stayType?: StandardStayType;
+  stayStars?: number;
+  regionHint?: string;
+  yachtHours?: number;
+  yachtBookingMode?: "alongside_hotel" | "replace_hotel";
+  insuranceType?: "travel" | "flight_delay";
+  toDestination?: string;
+  fromCity?: string;
+  nights?: number;
+  adults?: number;
+  childAges?: number[];
+  budgetRub?: number;
+  tripStyle?: TripStyle;
+  routeFocus?: string;
+}
+

@@ -37,6 +37,7 @@ import {
   TripPlan,
 } from "../types/travel";
 import { formatMoneyFromRub } from "../utils/currency";
+import { parseApiJson } from "../utils/api";
 
 interface GastroWorkspaceProps {
   plan: TripPlan;
@@ -99,7 +100,7 @@ export const GastroWorkspace: React.FC<GastroWorkspaceProps> = ({
       try {
         const res = await fetch("/api/places/nearby", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({
             destination: plan.toDestination,
             neighborhood: plan.days[0]?.neighborhood || plan.toDestination,
@@ -109,10 +110,10 @@ export const GastroWorkspace: React.FC<GastroWorkspaceProps> = ({
             lang,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Failed to load nearby spots");
-        }
+        const data = await parseApiJson<{ places?: NearbyPlace[] }>(
+          res,
+          "Failed to load nearby spots"
+        );
         if (Array.isArray(data.places) && data.places.length > 0) {
           setNearbyPlaces(data.places);
         }

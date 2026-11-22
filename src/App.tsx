@@ -11,6 +11,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  Mic,
   QrCode,
   RotateCcw,
   Smartphone,
@@ -31,7 +32,13 @@ import { PassWorkspace } from "./components/PassWorkspace";
 import { ReportExportModal } from "./components/ReportExportModal";
 import { ScannerModal } from "./components/ScannerModal";
 import { TimelineWorkspace } from "./components/TimelineWorkspace";
-import { getTripCountryCodes } from "./data/catalog";
+import { VoiceControlBar } from "./components/VoiceControlBar";
+import {
+  STANDARD_LODGING_OPTIONS,
+  YACHT_FLEET,
+  calculateYachtCharterCostRub,
+  getTripCountryCodes,
+} from "./data/catalog";
 import {
   INITIAL_SCANNED_ENTRIES,
   ISTANBUL_PRESET_EN,
@@ -52,12 +59,14 @@ import {
   EnvelopeCategory,
   GastroPack,
   ScannedEntry,
+  StandardStayType,
   StayType,
   SubscriptionTier,
   TransportMode,
   TransportOption,
   TripPlan,
   TripStyle,
+  VoiceCommandResult,
   YachtReservation,
 } from "./types/travel";
 import { formatExactRateLabel, updateLiveRates } from "./utils/currency";
@@ -120,6 +129,7 @@ export default function App() {
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [scannerMode, setScannerMode] = useState<"receipt" | "streetfood">("receipt");
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [isVoiceBarOpen, setIsVoiceBarOpen] = useState(false);
 
   // Header Brand & Dropdown Sliders (#10 & #12)
   const [isBrandMenuOpen, setIsBrandMenuOpen] = useState(false);
@@ -487,13 +497,27 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...params, lang }),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to generate trip plan");
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        throw new Error(
+          lang === "RU"
+            ? `Сервер вернул некорректный ответ (HTTP ${response.status}).`
+            : `Invalid server response (HTTP ${response.status}).`
+        );
+      }
+      if (!response.ok || !data) {
+        throw new Error(data?.error || "Failed to generate trip plan");
       }
       const prevBase = customPlan || (lang === "RU" ? ISTANBUL_PRESET_RU : ISTANBUL_PRESET_EN);
       const mergedPlan: TripPlan = {
         ...data,
+        lodgingType:
+          params.stayType !== "yacht"
+            ? params.stayType
+            : prevBase.lodgingType || "boutique",
         travelInsuranceEnabled: prevBase.travelInsuranceEnabled,
         travelInsuranceCostRub: prevBase.travelInsuranceCostRub,
         flightDelayInsuranceEnabled: prevBase.flightDelayInsuranceEnabled,
@@ -586,10 +610,40 @@ export default function App() {
 
   const handleSelectStayOption = (nextStayType: StayType, nextStayStars: number) => {
     const base = customPlan || (lang === "RU" ? ISTANBUL_PRESET_RU : ISTANBUL_PRESET_EN);
+    const prevLodging: StandardStayType =
+      base.lodgingType ||
+      (base.stayType && base.stayType !== "yacht" ? base.stayType : "boutique");
+
+    if (nextStayType === "yacht") {
+      const updatedPlan: TripPlan = {
+        ...base,
+        stayType: "yacht",
+        lodgingType: prevLodging,
+        stayStars: nextStayStars,
+        yachtReservation: base.yachtReservation
+          ? { ...base.yachtReservation, bookingMode: "replace_hotel" }
+          : base.yachtReservation,
+      };
+      setCustomPlan(updatedPlan);
+      persistTripToSql(updatedPlan);
+      return;
+    }
+
+    const opt = STANDARD_LODGING_OPTIONS.find((s) => s.id === nextStayType);
+    const nextStayDetail =
+      base.stayType === "yacht" && opt
+        ? `${lang === "RU" ? opt.labelRu : opt.labelEn} · ${nextStayStars}★`
+        : base.stayDetail;
+
     const updatedPlan: TripPlan = {
       ...base,
       stayType: nextStayType,
+      lodgingType: nextStayType,
       stayStars: nextStayStars,
+      stayDetail: nextStayDetail,
+      yachtReservation: base.yachtReservation
+        ? { ...base.yachtReservation, bookingMode: "alongside_hotel" }
+        : base.yachtReservation,
     };
     setCustomPlan(updatedPlan);
     persistTripToSql(updatedPlan);
@@ -597,19 +651,32 @@ export default function App() {
 
   const handleBookYacht = (reservation: YachtReservation) => {
     const base = customPlan || (lang === "RU" ? ISTANBUL_PRESET_RU : ISTANBUL_PRESET_EN);
-    const prevYachtCost = base.yachtReservation?.totalCostRub || 0;
-    const diff = reservation.totalCostRub - prevYachtCost;
+    const resolvedLodging: StandardStayType =
+      base.lodgingType ||
+      (base.stayType && base.stayType !== "yacht" ? base.stayType : "boutique");
+    const bookingMode = reservation.bookingMode || "alongside_hotel";
+    const normalizedReservation: YachtReservation = {
+      ...reservation,
+      bookingMode,
+    };
+
+    const opt = STANDARD_LODGING_OPTIONS.find((s) => s.id === resolvedLodging);
+    const defaultHotelDetail = opt
+      ? `${lang === "RU" ? opt.labelRu : opt.labelEn} · ${base.stayStars || opt.defaultStars}★`
+      : base.stayDetail;
+
     const updatedPlan: TripPlan = {
       ...base,
-      stayType: "yacht",
-      stayStars: 5,
-      stayDetail: `${reservation.yachtName} · ${reservation.marina}`,
-      yachtReservation: reservation,
-      envelopes: {
-        ...base.envelopes,
-        stay: Math.max(0, base.envelopes.stay + diff),
-        reserve: Math.max(0, base.envelopes.reserve - diff),
-      },
+      lodgingType: resolvedLodging,
+      stayType: bookingMode === "replace_hotel" ? "yacht" : resolvedLodging,
+      stayStars: bookingMode === "replace_hotel" ? 5 : base.stayStars || opt?.defaultStars || 4,
+      stayDetail:
+        bookingMode === "replace_hotel"
+          ? `${reservation.yachtName} · ${reservation.marina}`
+          : base.stayType === "yacht"
+          ? defaultHotelDetail
+          : base.stayDetail,
+      yachtReservation: normalizedReservation,
     };
     setCustomPlan(updatedPlan);
     persistTripToSql(updatedPlan);
@@ -617,16 +684,20 @@ export default function App() {
 
   const handleCancelYacht = () => {
     const base = customPlan || (lang === "RU" ? ISTANBUL_PRESET_RU : ISTANBUL_PRESET_EN);
-    const prevYachtCost = base.yachtReservation?.totalCostRub || 0;
+    const resolvedLodging: StandardStayType =
+      base.lodgingType ||
+      (base.stayType && base.stayType !== "yacht" ? base.stayType : "boutique");
+    const opt = STANDARD_LODGING_OPTIONS.find((s) => s.id === resolvedLodging);
+    const fallbackDetail = opt
+      ? `${lang === "RU" ? opt.labelRu : opt.labelEn} · ${base.stayStars || opt.defaultStars}★`
+      : base.stayDetail;
+
     const updatedPlan: TripPlan = {
       ...base,
-      stayType: base.stayType === "yacht" ? "boutique" : base.stayType,
+      stayType: resolvedLodging,
+      lodgingType: resolvedLodging,
+      stayDetail: base.stayType === "yacht" ? fallbackDetail : base.stayDetail,
       yachtReservation: null,
-      envelopes: {
-        ...base.envelopes,
-        stay: Math.max(0, base.envelopes.stay - prevYachtCost),
-        reserve: base.envelopes.reserve + prevYachtCost,
-      },
     };
     setCustomPlan(updatedPlan);
     persistTripToSql(updatedPlan);
@@ -676,9 +747,19 @@ export default function App() {
           lang,
         }),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to generate routes");
+      const rawText = await response.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        throw new Error(
+          lang === "RU"
+            ? `Сервер вернул некорректный ответ (HTTP ${response.status}).`
+            : `Invalid server response (HTTP ${response.status}).`
+        );
+      }
+      if (!response.ok || !data) {
+        throw new Error(data?.error || "Failed to generate routes");
       }
       const updatedPlan: TripPlan = {
         ...base,
@@ -809,6 +890,133 @@ export default function App() {
     setScans((prev) => [newEntry, ...prev]);
     setMilesBalance((prev) => prev + scoutBonus);
     syncScanAndMiles(newEntry);
+  };
+
+  const handleExecuteVoiceCommand = async (cmd: VoiceCommandResult) => {
+    switch (cmd.action) {
+      case "ADD_EXPENSE": {
+        const amountRub =
+          typeof cmd.amountRub === "number" && cmd.amountRub > 0 ? cmd.amountRub : 500;
+        handleAddVoiceExpense({
+          venue:
+            cmd.venue ||
+            (lang === "RU" ? "Голосовой расход" : "Voice expense"),
+          dishOrNote: cmd.dishOrNote || cmd.transcript,
+          localAmountLabel:
+            cmd.localAmountLabel ||
+            `${amountRub.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} ₽`,
+          amountRub,
+          category: cmd.category || "food",
+        });
+        break;
+      }
+      case "ADJUST_ENVELOPE": {
+        if (cmd.envelopeKey && typeof cmd.deltaRub === "number" && cmd.deltaRub !== 0) {
+          handleAdjustEnvelope(cmd.envelopeKey, cmd.deltaRub);
+          setActiveTab("budget");
+        }
+        break;
+      }
+      case "SWITCH_TAB": {
+        if (cmd.tab) setActiveTab(cmd.tab);
+        break;
+      }
+      case "SET_CURRENCY": {
+        if (cmd.currencyCode) setCurrency(cmd.currencyCode);
+        break;
+      }
+      case "SET_LANGUAGE": {
+        if (cmd.targetLang) setLang(cmd.targetLang);
+        break;
+      }
+      case "OPEN_SCANNER": {
+        handleOpenScanner(cmd.scanMode || "receipt");
+        break;
+      }
+      case "SELECT_STAY": {
+        if (cmd.stayType) {
+          const opt = STANDARD_LODGING_OPTIONS.find((s) => s.id === cmd.stayType);
+          handleSelectStayOption(
+            cmd.stayType,
+            cmd.stayStars || opt?.defaultStars || 4
+          );
+          setActiveTab("budget");
+        }
+        break;
+      }
+      case "BOOK_YACHT": {
+        const hint = (cmd.regionHint || activePlan.toDestination || "").toLowerCase();
+        const matchedYacht =
+          YACHT_FLEET.find(
+            (y) =>
+              hint.includes(y.regionTag.toLowerCase()) ||
+              y.marinaEn.toLowerCase().includes(hint) ||
+              y.marinaRu.toLowerCase().includes(hint)
+          ) || YACHT_FLEET[0];
+        const hours = Math.max(
+          matchedYacht.minHours,
+          cmd.yachtHours || matchedYacht.minHours
+        );
+        const totalCostRub = calculateYachtCharterCostRub(matchedYacht, hours);
+        handleBookYacht({
+          offerId: matchedYacht.id,
+          yachtName: matchedYacht.name,
+          marina: lang === "RU" ? matchedYacht.marinaRu : matchedYacht.marinaEn,
+          date: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+          hours,
+          guests: activePlan.travelers,
+          captainIncluded: true,
+          totalCostRub,
+          bookingMode: cmd.yachtBookingMode || "alongside_hotel",
+        });
+        setActiveTab("budget");
+        break;
+      }
+      case "TOGGLE_INSURANCE": {
+        if (cmd.insuranceType === "flight_delay") {
+          handleToggleFlightDelayInsurance();
+        } else {
+          handleToggleTravelInsurance();
+        }
+        setActiveTab("budget");
+        break;
+      }
+      case "GENERATE_TRIP": {
+        const childAges = cmd.childAges ?? activePlan.childAges ?? [];
+        const adults =
+          cmd.adults ??
+          Math.max(1, activePlan.travelers - (activePlan.childAges?.length || 0));
+        await handleGeneratePlan({
+          fromCity: cmd.fromCity || activePlan.fromCity,
+          toDestination: cmd.toDestination || activePlan.toDestination,
+          nights: cmd.nights || activePlan.nights,
+          travelers: adults + childAges.length,
+          childAges,
+          stayType: activePlan.stayType || "boutique",
+          stayStars: activePlan.stayStars || 4,
+          transportMode: activePlan.transportMode || "flight",
+          budgetRub: cmd.budgetRub || activePlan.budgetRub,
+          style: cmd.tripStyle || activePlan.style,
+          priorityFocus: activePlan.priorityFocus,
+        });
+        setActiveTab("budget");
+        break;
+      }
+      case "GENERATE_ROUTES": {
+        await handleGenerateRoutes({
+          routeTheme: "custom",
+          customFocus: cmd.routeFocus || "",
+        });
+        setActiveTab("timeline");
+        break;
+      }
+      case "FIND_NEARBY": {
+        setActiveTab("gastro");
+        break;
+      }
+      default:
+        break;
+    }
   };
 
   const handleSelectTier = async (tier: SubscriptionTier) => {
@@ -1055,8 +1263,24 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Voice Control + Primary Scan CTA */}
+          <div className="shrink-0 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsVoiceBarOpen((v) => !v)}
+              aria-pressed={isVoiceBarOpen}
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl border font-bold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                isVoiceBarOpen
+                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                  : "bg-[#141A28] hover:bg-slate-800 border-slate-700/80 text-cyan-300"
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {isRu ? "Голос" : isAr ? "صوت" : "Voice"}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => handleOpenScanner("receipt")}
@@ -1071,6 +1295,16 @@ export default function App() {
 
       {/* WORKSPACE SHELL */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-5">
+        <VoiceControlBar
+          isOpen={isVoiceBarOpen}
+          lang={lang}
+          currency={currency}
+          activeTab={activeTab}
+          plan={activePlan}
+          onClose={() => setIsVoiceBarOpen(false)}
+          onExecuteCommand={handleExecuteVoiceCommand}
+        />
+
         {/* #10 & #11 Clean Utility Row: Expanding Top-to-Bottom Language & Currency Sliders, Export Report + Miles */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1230,7 +1464,6 @@ export default function App() {
             onAddManualExpense={handleAddManualExpense}
             onOpenTimeline={() => setActiveTab("timeline")}
             onOpenExplore={() => setActiveTab("explore")}
-            onOpenScanner={handleOpenScanner}
             recentScans={scans}
           />
         )}

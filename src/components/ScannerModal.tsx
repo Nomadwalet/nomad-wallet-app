@@ -42,6 +42,239 @@ async function computeBase64Sha256(base64Data: string): Promise<string> {
     .join("");
 }
 
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("File read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressViaCanvas(
+  file: File,
+  maxSide: number,
+  quality: number
+): Promise<{ dataUrl: string; base64Data: string; mimeType: string } | null> {
+  let objectUrl: string | null = null;
+  let bitmap: ImageBitmap | null = null;
+  try {
+    let source: CanvasImageSource;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (typeof createImageBitmap === "function") {
+      try {
+        bitmap = await createImageBitmap(file);
+        source = bitmap;
+        srcW = bitmap.width;
+        srcH = bitmap.height;
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (!bitmap) {
+      objectUrl = URL.createObjectURL(file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Image decode failed"));
+        el.src = objectUrl!;
+      });
+      source = img;
+      srcW = img.naturalWidth || img.width;
+      srcH = img.naturalHeight || img.height;
+    }
+
+    const scale = Math.min(1, maxSide / Math.max(srcW || 1, srcH || 1));
+    const targetW = Math.max(1, Math.round((srcW || maxSide) * scale));
+    const targetH = Math.max(1, Math.round((srcH || maxSide) * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.drawImage(source!, 0, 0, targetW, targetH);
+    const jpegDataUrl = canvas.toDataURL("image/jpeg", quality);
+    const [, base64Data = ""] = jpegDataUrl.split(",");
+    if (!base64Data) return null;
+
+    return {
+      dataUrl: jpegDataUrl,
+      base64Data,
+      mimeType: "image/jpeg",
+    };
+  } catch {
+    return null;
+  } finally {
+    if (bitmap && typeof bitmap.close === "function") {
+      bitmap.close();
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+async function prepareScanImage(
+  file: File,
+  isRu: boolean
+): Promise<{ dataUrl: string; base64Data: string; mimeType: string }> {
+  const rawMime = (file.type || "").toLowerCase().trim();
+  const isAlreadySupported =
+    rawMime === "image/jpeg" ||
+    rawMime === "image/jpg" ||
+    rawMime === "image/png" ||
+    rawMime === "image/webp";
+
+  // Small already-supported files can go straight through without re-encoding
+  if (file.size <= 240_000 && isAlreadySupported) {
+    const rawDataUrl = await readFileAsDataUrl(file);
+    const [, base64Data = ""] = rawDataUrl.split(",");
+    return {
+      dataUrl: rawDataUrl,
+      base64Data,
+      mimeType: rawMime === "image/jpg" ? "image/jpeg" : rawMime,
+    };
+  }
+
+  // First pass: crisp 1152px JPEG 0.78 (typically 80–200 KB)
+  const compressed =
+    (await compressViaCanvas(file, 1152, 0.78)) ||
+    (await compressViaCanvas(file, 960, 0.72));
+
+  if (compressed && compressed.base64Data.length <= 3_500_000) {
+    return compressed;
+  }
+
+  // Fallback to raw file only if safely below Vercel's 4.5 MB serverless request cap
+  if (file.size <= 2_400_000) {
+    const rawDataUrl = await readFileAsDataUrl(file);
+    const [, base64Data = ""] = rawDataUrl.split(",");
+    return {
+      dataUrl: rawDataUrl,
+      base64Data,
+      mimeType: isAlreadySupported
+        ? rawMime === "image/jpg"
+          ? "image/jpeg"
+          : rawMime
+        : "image/jpeg",
+    };
+  }
+
+  throw new Error(
+    isRu
+      ? "Фото слишком большое и не удалось сжать в браузере. Попробуйте снимок поменьше или скриншот чека."
+      : "Photo is too large to upload. Try a smaller photo or screenshot of the receipt."
+  );
+}
+
+async function safeParseScanResponse(
+  response: Response,
+  isRu: boolean
+): Promise<Record<string, any>> {
+  const rawText = await response.text();
+  if (!rawText) {
+    throw new Error(
+      isRu
+        ? `Сервер вернул пустой ответ (HTTP ${response.status}).`
+        : `Server returned an empty response (HTTP ${response.status}).`
+    );
+  }
+
+  const trimmed = rawText.trim();
+  const looksLikeHtmlOrNotFound =
+    trimmed.startsWith("<") || /page could not be found|cannot post|not found/i.test(trimmed);
+
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+    if (looksLikeHtmlOrNotFound || response.status === 404) {
+      throw new Error(
+        isRu
+          ? `Эндпоинт /api/scan/analyze не найден (HTTP ${response.status}). Проверьте деплой серверных API-функций и переменную GEMINI_API_KEY.`
+          : `Endpoint /api/scan/analyze returned HTTP ${response.status} non-JSON response. Check server API routing and GEMINI_API_KEY.`
+      );
+    }
+    throw new Error(
+      isRu
+        ? `Ошибка сервера распознавания (HTTP ${response.status}): ${trimmed.slice(0, 120)}`
+        : `Vision API error (HTTP ${response.status}): ${trimmed.slice(0, 120)}`
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!response.ok) {
+      throw new Error(parsed?.error || `Vision AI scan failed (HTTP ${response.status})`);
+    }
+    return parsed;
+  } catch (err: any) {
+    if (err?.message && !/JSON|Unexpected token/i.test(err.message)) {
+      throw err;
+    }
+    throw new Error(
+      isRu
+        ? `Ошибка ответа сервера (HTTP ${response.status}): получены некорректные данные.`
+        : `Invalid server response (HTTP ${response.status}).`
+    );
+  }
+}
+
+async function fetchScanWithRetry(payload: Record<string, unknown>, isRu: boolean): Promise<Response> {
+  const serialized = JSON.stringify(payload);
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 45_000);
+    try {
+      const res = await fetch("/api/scan/analyze", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: serialized,
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+      return res;
+    } catch (err: any) {
+      window.clearTimeout(timeoutId);
+      lastError = err;
+      const isNetworkOrTimeout =
+        err?.name === "AbortError" ||
+        err?.name === "TypeError" ||
+        /failed to fetch|networkerror|load failed/i.test(String(err?.message || ""));
+      if (!isNetworkOrTimeout || attempt === 2) {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          throw new Error(
+            isRu
+              ? "Нет подключения к интернету. Проверьте сеть и повторите скан."
+              : "You appear to be offline. Reconnect and retry scanning."
+          );
+        }
+        if (err?.name === "AbortError") {
+          throw new Error(
+            isRu
+              ? "Превышено время ожидания ответа от сервера распознавания (45с). Попробуйте ещё раз."
+              : "Receipt recognition request timed out after 45s. Please retry."
+          );
+        }
+        throw new Error(
+          isRu
+            ? "Не удалось связаться с сервером распознавания /api/scan/analyze (сетевой сбой или обрыв соединения). Проверьте интернет/VPN и попробуйте ещё раз."
+            : "Could not reach /api/scan/analyze (network connection dropped). Check your connection and retry."
+        );
+      }
+      await new Promise((r) => setTimeout(r, 650));
+    }
+  }
+  throw lastError;
+}
+
 export const ScannerModal: React.FC<ScannerModalProps> = ({
   isOpen,
   initialMode,
@@ -167,22 +400,22 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   };
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
     setErrorMsg(null);
     setResult(null);
 
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("File read failed"));
-        reader.readAsDataURL(file);
-      });
+      const { dataUrl, base64Data, mimeType } = await prepareScanImage(file, isRu);
+      if (!base64Data) {
+        throw new Error(
+          isRu ? "Не удалось прочитать изображение." : "Could not read image data."
+        );
+      }
 
       setPreviewUrl(dataUrl);
-      const base64Data = dataUrl.split(",")[1];
 
       // 1) Client-side SHA-256 Fingerprint & Duplicate Photo Block
       const localHash = await computeBase64Sha256(base64Data);
@@ -194,36 +427,37 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
             ? "Anti-Fraud: Это фото чека/блюда уже сохранено в вашем Гастро-паспорте (совпадение SHA-256). Повторное начисление миль заблокировано."
             : "Anti-Fraud: Duplicate photo detected via SHA-256 fingerprint. Re-scanning identical bills for miles is blocked."
         );
-        e.target.value = "";
+        inputEl.value = "";
         return;
       }
 
       setIsAnalyzing(true);
-      const coordsNow = gpsCoords || (await handleLocateGps());
+      const coordsNow =
+        gpsCoords ||
+        (await Promise.race([
+          handleLocateGps(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1200)),
+        ]));
       const numericManual = Number(manualPrice.replace(",", "."));
       const manualPriceRub =
         numericManual > 0 ? Math.round(convertToRub(numericManual, currency)) : 0;
 
-      const response = await fetch("/api/scan/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const response = await fetchScanWithRetry(
+        {
           mode,
           imageBase64: base64Data,
-          mimeType: file.type || "image/jpeg",
+          mimeType,
           destinationHint,
           manualPriceRub,
           manualLocation: manualLocation.trim() || gpsStatus || "",
           gpsLat: coordsNow?.lat,
           gpsLng: coordsNow?.lng,
           lang,
-        }),
-      });
+        },
+        isRu
+      );
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Vision AI scan failed");
-      }
+      const data = await safeParseScanResponse(response, isRu);
 
       const todayDate = new Date().toLocaleDateString("ru-RU");
       const scanned: ScannedEntry = {
@@ -261,7 +495,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       );
     } finally {
       setIsAnalyzing(false);
-      e.target.value = "";
+      inputEl.value = "";
     }
   };
 

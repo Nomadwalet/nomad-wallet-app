@@ -1,5 +1,6 @@
 import type {
   PrivateChefPackage,
+  StandardStayType,
   StayType,
   TransportMode,
   TransportOption,
@@ -56,6 +57,24 @@ export const CITY_DIRECTORY: CityDirectoryItem[] = [
   { code: "SGN", ru: "Хошимин (SGN)", en: "Ho Chi Minh (SGN)", countryCode: "VN", countryRu: "Вьетнам", countryEn: "Vietnam", hubRu: "Таншоннят", hubEn: "Tan Son Nhat", lat: 10.8231, lng: 106.6297 },
 ];
 
+export interface StandardLodgingOption {
+  id: StandardStayType;
+  labelRu: string;
+  labelEn: string;
+  defaultStars: number;
+  nightlyBaseRub: number;
+  descRu: string;
+  descEn: string;
+}
+
+export const STANDARD_LODGING_OPTIONS: StandardLodgingOption[] = [
+  { id: "hostel", labelRu: "Хостел / Коливинг", labelEn: "Hostel / Co-living", defaultStars: 2, nightlyBaseRub: 2400, descRu: "Умная экономия для активных маршрутов", descEn: "Smart budget base" },
+  { id: "apartment", labelRu: "Апартаменты", labelEn: "Apartments", defaultStars: 3, nightlyBaseRub: 5600, descRu: "Своя кухня, гостиная и свобода чек-ина", descEn: "Private kitchen & space" },
+  { id: "boutique", labelRu: "Бутик-отель", labelEn: "Boutique Hotel", defaultStars: 4, nightlyBaseRub: 7800, descRu: "Исторический центр + завтраки", descEn: "Design stay & breakfast" },
+  { id: "resort", labelRu: "Отель Resort", labelEn: "Resort Hotel", defaultStars: 5, nightlyBaseRub: 14500, descRu: "All-inclusive / Пляж и SPA-инфраструктура", descEn: "Beachfront, SPA & club" },
+  { id: "villa", labelRu: "Частная вилла", labelEn: "Private Villa", defaultStars: 5, nightlyBaseRub: 28000, descRu: "Закрытая территория, бассейн и консьерж", descEn: "Gated villa & pool" },
+];
+
 export const STAY_TYPE_OPTIONS: Array<{
   id: StayType;
   labelRu: string;
@@ -64,13 +83,44 @@ export const STAY_TYPE_OPTIONS: Array<{
   descRu: string;
   descEn: string;
 }> = [
-  { id: "hostel", labelRu: "Хостел / Коливинг", labelEn: "Hostel / Co-living", defaultStars: 2, descRu: "Умная экономия для активных маршрутов", descEn: "Smart budget base" },
-  { id: "apartment", labelRu: "Апартаменты", labelEn: "Apartments", defaultStars: 3, descRu: "Своя кухня, гостиная и свобода чек-ина", descEn: "Private kitchen & space" },
-  { id: "boutique", labelRu: "Бутик-отель", labelEn: "Boutique Hotel", defaultStars: 4, descRu: "Исторический центр + завтраки", descEn: "Design stay & breakfast" },
-  { id: "resort", labelRu: "Отель Resort", labelEn: "Resort Hotel", defaultStars: 5, descRu: "All-inclusive / Пляж и SPA-инфраструктура", descEn: "Beachfront, SPA & club" },
-  { id: "villa", labelRu: "Частная вилла", labelEn: "Private Villa", defaultStars: 5, descRu: "Закрытая территория, бассейн и консьерж", descEn: "Gated villa & pool" },
+  ...STANDARD_LODGING_OPTIONS,
   { id: "yacht", labelRu: "Яхта / Чартер", labelEn: "Yacht / Charter", defaultStars: 5, descRu: "Проживание и маршруты на яхте с капитаном", descEn: "Crewed yacht charter & coastal stay" },
 ];
+
+export function estimateStandardLodgingRub(params: {
+  lodgingType: StandardStayType;
+  stayStars: number;
+  nights: number;
+  adults: number;
+  childAges: number[];
+}): { perNightRub: number; totalRub: number } {
+  const option =
+    STANDARD_LODGING_OPTIONS.find((o) => o.id === params.lodgingType) ||
+    STANDARD_LODGING_OPTIONS[2];
+  const stars = Math.max(1, Math.min(5, params.stayStars || option.defaultStars));
+  const starFactor = 0.72 + stars * 0.14;
+  const roomsFactor = Math.max(
+    1,
+    Math.ceil((params.adults + params.childAges.filter((a) => a > 3).length * 0.5) / 2.5)
+  );
+  const perNightRub = Math.round((option.nightlyBaseRub * starFactor * roomsFactor) / 100) * 100;
+  const safeNights = Math.max(1, params.nights || 1);
+  return {
+    perNightRub,
+    totalRub: perNightRub * safeNights,
+  };
+}
+
+export function calculateYachtCharterCostRub(yacht: YachtOffer, hours: number): number {
+  const safeHours = Math.max(yacht.minHours, hours || yacht.minHours);
+  if (safeHours === yacht.minHours) {
+    return yacht.halfDayPriceRub;
+  }
+  if (safeHours >= 24) {
+    return Math.round(yacht.pricePerHourRub * 12 * (safeHours / 24));
+  }
+  return yacht.pricePerHourRub * safeHours;
+}
 
 export function computeChildMultiplier(childAges: number[]): number {
   let factor = 0;

@@ -1,0 +1,17 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/((?!scan/analyze).*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ],
+  "functions": {
+    "api/**/*.ts": {
+      "maxDuration": 30
+    }
+  }
+}

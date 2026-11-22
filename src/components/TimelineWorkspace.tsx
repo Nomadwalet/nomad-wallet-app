@@ -29,6 +29,7 @@ import {
   formatLocalEquivalent,
   formatMoneyFromRub,
 } from "../utils/currency";
+import { parseApiJson } from "../utils/api";
 
 interface TimelineWorkspaceProps {
   plan: TripPlan;
@@ -123,7 +124,7 @@ export const TimelineWorkspace: React.FC<TimelineWorkspaceProps> = ({
     try {
       const res = await fetch("/api/trips/replan-day", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           destination: plan.toDestination,
           dayNumber: activeDay.dayNumber,
@@ -134,10 +135,7 @@ export const TimelineWorkspace: React.FC<TimelineWorkspaceProps> = ({
           lang,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to replan day");
-      }
+      const data = await parseApiJson<DayPlan>(res, "Failed to replan day");
       onReplanDay(activeDay.dayNumber, data);
     } catch (err: any) {
       setReplanError(
@@ -179,17 +177,20 @@ export const TimelineWorkspace: React.FC<TimelineWorkspaceProps> = ({
     try {
       const res = await fetch("/api/expenses/voice", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({
           transcript: cleaned,
           destinationHint: plan.toDestination,
           lang,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Voice parsing failed");
-      }
+      const data = await parseApiJson<{
+        venue: string;
+        dishOrNote: string;
+        localAmountLabel: string;
+        amountRub: number;
+        category: EnvelopeCategory;
+      }>(res, "Voice parsing failed");
 
       onAddVoiceExpense({
         venue: data.venue,
